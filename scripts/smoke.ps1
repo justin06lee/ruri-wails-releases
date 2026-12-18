@@ -117,6 +117,23 @@ if (Test-Path $pairFile) {
     "harnesses among the models: " + ((@($status.models) | ForEach-Object { $_.harness } | Sort-Object -Unique) -join ', ')
     $screens = Invoke-RestMethod "https://127.0.0.1:$port/desk/screens" -Headers $h -SkipCertificateCheck
     "screens: screen=$($screens.screen) desks=$(@($screens.desks).Count)"
+    # a prompt, as a phone sends one, to the Home chat: nobody is signed in on
+    # a runner, so what proves the agent CLI was found and started is its own
+    # answer coming back ("Not logged in"), not a failure to start it
+    $sent = Invoke-RestMethod "https://127.0.0.1:$port/chat/send" -Method Post -Headers $h -SkipCertificateCheck -ContentType 'application/json' -Body (@{ id = 'home'; text = 'Say hi in one word.'; clientId = 'smoke1' } | ConvertTo-Json)
+    Check ($sent.as -and $sent.as -ne 'failed') "a prompt was taken ($($sent.as))"
+    $said = $null
+    for ($i = 0; $i -lt 45 -and -not $said; $i++) {
+      Start-Sleep -Seconds 2
+      $frame = Invoke-RestMethod "https://127.0.0.1:$port/chat?id=home" -Headers $h -SkipCertificateCheck
+      $said = @($frame.items) | Where-Object { $_.kind -in 'note', 'assistant' -and -not $_.pending -and $_.text } | Select-Object -Last 1
+      if ($frame.state -eq 'working') { $said = $null }
+    }
+    if ($said) {
+      "the chat answered ($($said.kind)): $($said.text)"
+      Check ($said.text -notmatch 'ENOENT|EINVAL|EFTYPE|spawn|not installed|isn.t installed|cannot find|not recognized') 'the agent CLI was started (no failure to start it)'
+      Check ($said.kind -eq 'assistant' -or $said.text -match 'log ?in|logged|sign|auth') 'and what came back is its own answer (a reply, or its not signed in)'
+    } else { "the chat: state $($frame.state), items $(@($frame.items).Count)"; Check $false 'the chat answered a prompt within 90 seconds' }
     $refused = 0
     try { Invoke-RestMethod "https://127.0.0.1:$port/status" -SkipCertificateCheck | Out-Null } catch { $refused = $_.Exception.Response.StatusCode.value__ }
     Check ($refused -eq 401) "without a key the door answers 401 ($refused)"

@@ -49,8 +49,11 @@ jobs:
       - name: Agent CLIs for it to find
         if: ${{ !cancelled() }}
         run: |
-          npm install -g @anthropic-ai/claude-code @openai/codex 2>&1 | Select-Object -Last 3
+          # newer npm skips install scripts unless allowed; Claude Code's puts its binary in place
+          npm install -g @openai/codex 2>&1 | Select-Object -Last 2
+          npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code --foreground-scripts 2>&1 | Select-Object -Last 3
           Get-Command claude, codex -ErrorAction SilentlyContinue | Format-Table Name, Source
+          claude --version
 
       - name: Smoke
         if: ${{ !cancelled() }}
