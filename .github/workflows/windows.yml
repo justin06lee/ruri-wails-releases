@@ -1,0 +1,67 @@
+# A release's Windows build on real Windows: what scripts/smoke.ps1 says.
+# Run by hand with the release's tag.
+name: windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to check
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The machine
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          "pwsh $($PSVersionTable.PSVersion)"; node --version; python --version
+
+      - name: The release's files
+        run: |
+          New-Item -ItemType Directory -Force dl | Out-Null
+          gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --dir dl
+          Get-ChildItem dl | Format-Table Name, Length
+
+      - name: Its own tests, if it carries them
+        if: ${{ hashFiles('dl/ruri-wails-tests_windows_amd64.exe') != '' }}
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          & dl/ruri-wails-tests_windows_amd64.exe "-test.v" "-test.timeout" "10m" 2>&1 | Tee-Object out/tests.log | Select-String -Pattern '^(--- (FAIL|SKIP)|FAIL|ok|PASS|panic)'
+          $code = $LASTEXITCODE
+          $log = Get-Content out/tests.log
+          "{0} passed, {1} failed, {2} skipped" -f ($log | Select-String '^\s*--- PASS').Count, ($log | Select-String '^\s*--- FAIL').Count, ($log | Select-String '^\s*--- SKIP').Count
+          if ($code -ne 0) { $log | Select-String -Context 0,12 '^\s*--- FAIL' | Select-Object -First 12 | Out-String -Width 220 }
+          exit $code
+
+      - name: Agent CLIs for it to find
+        if: ${{ !cancelled() }}
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex 2>&1 | Select-Object -Last 3
+          Get-Command claude, codex -ErrorAction SilentlyContinue | Format-Table Name, Source
+
+      - name: Smoke
+        if: ${{ !cancelled() }}
+        run: |
+          $next = Get-ChildItem dl -Filter 'next-*.zip' | Select-Object -First 1
+          $more = @{}
+          if ($next) { $more = @{ NextZip = $next.FullName; NextVersion = ($next.BaseName -replace '^next-', '') } }
+          ./scripts/smoke.ps1 -Zip "$PWD/dl/ruri-wails_windows_amd64.zip" -Sums "$PWD/dl/checksums.txt" -OutDir "$PWD/out" @more
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: windows-smoke
+          path: out
