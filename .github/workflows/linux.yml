@@ -1,0 +1,86 @@
+# A release's Linux builds on real Linux: what scripts/smoke.sh says, on
+# Ubuntu 22.04 and 24.04 (x64) and on arm64. Run by hand with the release's
+# tag.
+name: linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release to check
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, arch: amd64 }
+          - { os: ubuntu-24.04, arch: amd64 }
+          - { os: ubuntu-24.04-arm, arch: arm64 }
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: The machine, and what a desktop would already have
+        run: |
+          . /etc/os-release; echo "$PRETTY_NAME $(uname -m) glibc $(ldd --version | head -1 | awk '{print $NF}')"
+          sudo apt-get update -q >/dev/null
+          # GTK 3 and WebKitGTK 4.1 are what ruri runs on; the rest is this check's own
+          sudo apt-get install -y -q --no-install-recommends libgtk-3-0 libwebkit2gtk-4.1-0 \
+            xvfb openbox xdotool wmctrl scrot x11-utils dbus-x11 desktop-file-utils jq >/dev/null
+          dpkg -s libwebkit2gtk-4.1-0 | grep '^Version'
+
+      - name: The release's files
+        run: |
+          mkdir -p dl out
+          gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --dir dl
+          ls -l dl
+
+      - name: Its own tests, if it carries them
+        run: |
+          t=dl/ruri-wails-tests_linux_${{ matrix.arch }}
+          [ -f "$t" ] || { echo "no tests in this release"; exit 0; }
+          chmod +x "$t"
+          code=0
+          "$t" -test.v -test.timeout 10m > out/tests.log 2>&1 || code=$?
+          grep -E '^(--- (FAIL|SKIP)|FAIL|ok|PASS|panic)' out/tests.log || true
+          echo "$(grep -c '^ *--- PASS' out/tests.log) passed, $(grep -c '^ *--- FAIL' out/tests.log) failed, $(grep -c '^ *--- SKIP' out/tests.log) skipped"
+          [ "$code" = 0 ] || grep -A12 '^ *--- FAIL' out/tests.log | head -80
+          exit $code
+
+      - name: Agent CLIs for it to find
+        if: ${{ !cancelled() }}
+        run: |
+          # newer npm skips install scripts unless allowed; Claude Code's puts its binary in place
+          npm install -g @openai/codex 2>&1 | tail -2
+          npm install -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code --foreground-scripts 2>&1 | tail -3
+          command -v claude codex
+          claude --version
+
+      - name: Smoke
+        if: ${{ !cancelled() }}
+        run: |
+          Xvfb :99 -screen 0 1440x900x24 >/dev/null 2>&1 &
+          export DISPLAY=:99
+          sleep 2
+          openbox >/dev/null 2>&1 &
+          sleep 1
+          next=$(ls dl/next-*_linux_${{ matrix.arch }}.tar.gz 2>/dev/null | head -1)
+          more=()
+          if [ -n "$next" ]; then v=$(basename "$next"); v=${v#next-}; more=("$PWD/$next" "${v%%_*}"); fi
+          dbus-run-session -- scripts/smoke.sh "$PWD/dl/ruri-wails_linux_${{ matrix.arch }}.tar.gz" "$PWD/dl/checksums.txt" "$PWD/out" "${more[@]}"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: linux-smoke-${{ matrix.os }}
+          path: out
